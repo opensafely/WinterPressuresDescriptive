@@ -1,5 +1,5 @@
 # Load packages ----------------------------------------------------------------
-print('Load packages')
+print("Load packages")
 
 library(magrittr)
 library(dplyr)
@@ -9,7 +9,7 @@ library(fs)
 library(here)
 
 # Source common functions ------------------------------------------------------
-print('Source common functions')
+print("Source common functions")
 
 source("analysis/utility.R")
 
@@ -48,12 +48,12 @@ model_dir <- "output/model/"
 fs::dir_create(here::here(makeout_dir))
 
 # Load active analyses ---------------------------------------------------------
-print('Load active analyses')
+print("Load active analyses")
 
 active_analyses <- readr::read_rds("lib/active_analyses.rds")
 
 # List available regression model outputs -----------------------------------------------
-print('List available regression model outputs')
+print("List available regression model outputs")
 
 files_reg <- list.files(
     model_dir,
@@ -62,13 +62,13 @@ files_reg <- list.files(
 )
 
 # Combine regression model output  -------------------------------------------------------
-print('Combine model output')
+print("Combine model output")
 
 df_reg <- NULL
 
 for (i in files_reg) {
     ## Load model output
-    print('Load model output')
+    print("Load model output")
 
     tmp <- readr::read_csv(paste0(model_dir, i))
 
@@ -90,24 +90,24 @@ for (i in files_reg) {
 }
 
 # Add details from active analyses ---------------------------------------------
-print('Add details from active analyses')
+print("Add details from active analyses")
 
 df_reg <- merge(
-  df_reg,
-  active_analyses[, c("name", "cohort", "exposure", "outcome", "analysis")],
-  by = "name",
-  all.x = TRUE
+    df_reg,
+    active_analyses[, c("name", "cohort", "exposure", "outcome", "analysis")],
+    by = "name",
+    all.x = TRUE
 )
 
 if (any(is.na(df_reg$cohort))) {
-  warning(
-    "Some model outputs did not match active_analyses$name:\n",
-    paste(unique(df_reg$name[is.na(df_reg$cohort)]), collapse = "\n")
-  )
+    warning(
+        "Some model outputs did not match active_analyses$name:\n",
+        paste(unique(df_reg$name[is.na(df_reg$cohort)]), collapse = "\n")
+    )
 }
 
 # Save model output ------------------------------------------------------------
-print('Save model output')
+print("Save model output")
 
 df_reg <- df_reg[, c(
     "name",
@@ -132,6 +132,15 @@ df_reg <- df_reg[, c(
     "n_obs",
     "aic",
     "bic",
+    "r2_marginal",
+    "r2_conditional",
+    "rate_reference",
+    "rate_comparison",
+    "rate_reference_se",
+    "rate_comparison_se",
+    "rate_pair_cov",
+    "rate_reference_level",
+    "rate_comparison_level",
     "source",
     "error"
 )]
@@ -142,17 +151,17 @@ readr::write_csv(
 )
 
 # List available LR test model outputs -----------------------------------------------
-print('List available LR test model outputs')
+print("List available LR test model outputs")
 files_lrtest <- list.files(model_dir, pattern = "model_output_lrtest-")
 
 # Combine LR test model output  -------------------------------------------------------
-print('Combine LR test model output')
+print("Combine LR test model output")
 
 df_lrtest <- NULL
 
 for (i in files_lrtest) {
     ## Load model output
-    print('Load model output')
+    print("Load model output")
 
     tmp_lr <- readr::read_csv(paste0(model_dir, i))
 
@@ -171,24 +180,24 @@ for (i in files_lrtest) {
 }
 
 # Add details from active analyses ---------------------------------------------
-print('Add details from active analyses')
+print("Add details from active analyses")
 
 df_lrtest <- merge(
-  df_lrtest,
-  active_analyses[, c("name", "cohort", "exposure", "outcome", "analysis")],
-  by = "name",
-  all.x = TRUE
+    df_lrtest,
+    active_analyses[, c("name", "cohort", "exposure", "outcome", "analysis")],
+    by = "name",
+    all.x = TRUE
 )
 
 if (any(is.na(df_lrtest$cohort))) {
-  warning(
-    "Some model outputs did not match active_analyses$name:\n",
-    paste(unique(df_lrtest$name[is.na(df_lrtest$cohort)]), collapse = "\n")
-  )
+    warning(
+        "Some model outputs did not match active_analyses$name:\n",
+        paste(unique(df_lrtest$name[is.na(df_lrtest$cohort)]), collapse = "\n")
+    )
 }
 
 # Save LR test model output ------------------------------------------------------------
-print('Save LR test model output')
+print("Save LR test model output")
 
 df_lrtest <- df_lrtest[, c(
     "name",
@@ -210,7 +219,7 @@ readr::write_csv(
 
 
 # Perform redaction ------------------------------------------------------------
-print('Perform redaction')
+print("Perform redaction")
 
 df_reg$n_obs_midpoint6 <- roundmid_num(df_reg$n_obs, to = 6)
 
@@ -221,7 +230,7 @@ df_lrtest$n_obs_midpoint6 <- roundmid_num(df_lrtest$n_obs, to = 6)
 df_lrtest[, c("n_obs")] <- NULL
 
 # Save model output ------------------------------------------------------------
-print('Save model output')
+print("Save model output")
 
 readr::write_csv(
     df_reg,
@@ -236,7 +245,7 @@ readr::write_csv(
 )
 
 # Save LR test model output ------------------------------------------------------------
-print('Save LR test model output')
+print("Save LR test model output")
 
 readr::write_csv(
     df_lrtest,
