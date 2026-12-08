@@ -26,7 +26,7 @@ outcomes_to_show <- c(
     "apc_plan_acsc_any", "ec_acsc_any"
 )
 
-perpeople <- 1000
+perpeople <- 10000
 output_dir <- "output/post_release/iqr_plots_outcomes"
 dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
 
@@ -203,13 +203,13 @@ create_and_save_iqr_plot <- function(
             expand = expansion(mult = c(0.01, 0.01))
         ) +
         scale_y_continuous(
-            breaks = seq(0, y_upper, by = 2),
+            breaks = seq(0, y_upper, by = 15),
             expand = expansion(mult = c(0, 0.02))
         ) +
         coord_cartesian(ylim = c(0, y_upper)) +
         labs(
             x = "Weeks after 1 October",
-            y = "Weekly rate per 1,000 registered patients"
+            y = "Weekly rate per 10,000 registered patients"
         ) +
         facet_wrap(
             vars(outcome_label),

@@ -94,13 +94,11 @@ plot_irr <- function(regression, sub_group, outcome_names, cohorts, practice_cha
             analysis == sub_group,
             outcome %in% outcome_names,
             model_type == regression,
-            grepl("^exp_prop(_|$)", term),
+            grepl("^exp_(num|cat)_", term),
             model %in% c("mdl_age_sex")
         ) %>%
         mutate(
-            exposure = if_else(
-                term == "exp_prop", exposure, term
-            )
+            exposure = str_remove(term, "^exp_(num|cat)_")
         ) %>%
         select(
             cohort,
