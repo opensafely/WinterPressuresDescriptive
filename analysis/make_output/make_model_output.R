@@ -1,5 +1,5 @@
 # Load packages ----------------------------------------------------------------
-print('Load packages')
+print("Load packages")
 
 library(magrittr)
 library(dplyr)
@@ -9,7 +9,7 @@ library(fs)
 library(here)
 
 # Source common functions ------------------------------------------------------
-print('Source common functions')
+print("Source common functions")
 
 source("analysis/utility.R")
 
@@ -21,231 +21,142 @@ args <- commandArgs(trailingOnly = TRUE)
 if (length(args) == 0) {
     cohort <- "postcovid1"
     subgroup <- "main"
-    exposure_group <- "practice"
+    analysis_type <- "single_exposure"
+    model_type <- "regression"
 } else {
     cohort <- args[[1]]
     subgroup <- args[[2]]
-    exposure_group <- args[[3]]
+    analysis_type <- args[[3]]
+    model_type <- args[[4]]
 }
 
-# Optional fourth argument selects the merged output folder.
-# YAML needs selects the model outputs available to this merge action.
-sensitivity_type <- if (length(args) >= 4) args[[4]] else "main"
+# Optional fifth argument selects the dataset output folder.
+sensitivity_type <- if (length(args) >= 5) args[[5]] else "main"
 
-# Define model output folder ---------------------------------------
-print("Creating output/model output folder")
+# Explicit command-line labels for pooled scopes (legacy "all" also works).
+if (cohort == "all_cohorts") cohort <- "all"
+if (analysis_type == "both_analysis_types") analysis_type <- "all"
+if (sensitivity_type == "main_and_sensitivity") sensitivity_type <- "all"
 
-# setting up the sub directory
-makeout_dir <- if (sensitivity_type == "main") {
+if (!model_type %in% c("regression", "lrtest")) {
+    stop("model_type must be 'regression' or 'lrtest'.")
+}
+
+# Define output folder and filenames -------------------------------------------
+print("Creating output/make_output output folder")
+
+makeout_dir <- if (model_type == "lrtest" || sensitivity_type == "main") {
     "output/make_output/"
 } else {
     paste0("output/make_output/", sensitivity_type, "/")
 }
 
 model_dir <- "output/model/"
+dir_create(here(makeout_dir))
 
-# check if sub directory exists, create if not
-fs::dir_create(here::here(makeout_dir))
+cohort_label <- if (cohort == "all") "cohort_all" else cohort
+analysis_label <- if (analysis_type == "mutually_adjusted") "mutually_adj" else analysis_type
+
+output_stem <- if (model_type == "lrtest") {
+    paste0(cohort_label, "-subgroup_", subgroup)
+} else {
+    paste0(cohort_label, "-subgroup_", subgroup, "-", analysis_label)
+}
+
+output_prefix <- if (model_type == "lrtest") "model_output_lrtest-" else "model_output-"
 
 # Load active analyses ---------------------------------------------------------
-print('Load active analyses')
+print("Load active analyses")
 
-active_analyses <- readr::read_rds("lib/active_analyses.rds")
+active_analyses <- read_rds("lib/active_analyses.rds")
 
-# List available regression model outputs -----------------------------------------------
-print('List available regression model outputs')
+# List the files supplied by regression jobs in needs ----------------------------
+print("List available model outputs")
 
-files_reg <- list.files(
-    model_dir,
-    pattern = "^model_output_(poisson|negbin)-.*\\.csv$",
-    full.names = FALSE
-)
+file_pattern <- if (model_type == "lrtest") {
+    "^model_output_lrtest-.*\\.csv$"
+} else {
+    "^model_output_(poisson|negbin)-.*\\.csv$"
+}
 
-# Combine regression model output  -------------------------------------------------------
-print('Combine model output')
+files <- list.files(model_dir, pattern = file_pattern, full.names = FALSE)
 
-df_reg <- NULL
+# Combine model outputs --------------------------------------------------------
+print("Combine model outputs")
 
-for (i in files_reg) {
-    ## Load model output
-    print('Load model output')
+df <- NULL
 
-    tmp <- readr::read_csv(paste0(model_dir, i))
-
-    ## Add model type (poisson/negbin)
-    tmp$model_type <- sub("^model_output_([^\\-]+)-.*", "\\1", i)
-
-    ## Add source file name
-    tmp$name <- gsub(
-        "^model_output_(poisson|negbin)-",
-        "",
-        gsub("\\.csv$", "", i)
+for (i in files) {
+    tmp <- read_csv(
+        paste0(model_dir, i)
     )
 
-    ## Add source column (Stata)
+    name_pattern <- if (model_type == "lrtest") {
+        "^model_output_lrtest-"
+    } else {
+        "^model_output_(poisson|negbin)-"
+    }
+
+    tmp$name <- gsub(name_pattern, "", gsub("\\.csv$", "", i))
+
+    if (model_type == "regression") {
+        # This result column identifies Poisson versus negative binomial models.
+        tmp$model_type <- sub("^model_output_([^\\-]+)-.*", "\\1", i)
+    }
     tmp$source <- "Stata"
 
-    ## Append to master dataframe
-    df_reg <- plyr::rbind.fill(df_reg, tmp)
+    df <- rbind.fill(df, tmp)
 }
 
 # Add details from active analyses ---------------------------------------------
-print('Add details from active analyses')
+print("Add details from active analyses")
 
-df_reg <- merge(
-  df_reg,
-  active_analyses[, c("name", "cohort", "exposure", "outcome", "analysis")],
-  by = "name",
-  all.x = TRUE
+df <- merge(
+    df,
+    active_analyses[, c("name", "cohort", "exposure", "outcome", "analysis")],
+    by = "name",
+    all.x = TRUE
 )
 
-if (any(is.na(df_reg$cohort))) {
-  warning(
-    "Some model outputs did not match active_analyses$name:\n",
-    paste(unique(df_reg$name[is.na(df_reg$cohort)]), collapse = "\n")
-  )
+if (any(is.na(df$cohort))) {
+    warning(
+        "Some model outputs did not match active_analyses$name:\n",
+        paste(unique(df$name[is.na(df$cohort)]), collapse = "\n")
+    )
 }
 
-# Save model output ------------------------------------------------------------
-print('Save model output')
-
-df_reg <- df_reg[, c(
-    "name",
-    "cohort",
-    "analysis",
-    "exposure",
-    "outcome",
-    "model_type",
-    "model",
-    "term",
-    "irr",
-    "lci",
-    "uci",
-    "se_coef",
-    "p_value",
-    "ri_variance",
-    "ri_se",
-    "ri_lci",
-    "ri_uci",
-    "ri_lb",
-    "ri_ub",
-    "n_obs",
-    "aic",
-    "bic",
-    "source",
-    "error"
-)]
-
-readr::write_csv(
-    df_reg,
-    paste0(makeout_dir, "model_output-", cohort, "-subgroup_", subgroup, "-exposure_", exposure_group, ".csv")
-)
-
-# List available LR test model outputs -----------------------------------------------
-print('List available LR test model outputs')
-files_lrtest <- list.files(model_dir, pattern = "model_output_lrtest-")
-
-# Combine LR test model output  -------------------------------------------------------
-print('Combine LR test model output')
-
-df_lrtest <- NULL
-
-for (i in files_lrtest) {
-    ## Load model output
-    print('Load model output')
-
-    tmp_lr <- readr::read_csv(paste0(model_dir, i))
-
-    ## Add source file name
-    tmp_lr$name <- gsub(
-        "^model_output_lrtest-",
-        "",
-        gsub("\\.csv$", "", i)
+# Keep the columns for the requested result type --------------------------------
+output_columns <- if (model_type == "lrtest") {
+    c(
+        "name", "cohort", "analysis", "exposure", "outcome",
+        "model", "term", "chi2_lr", "p_lr", "n_obs"
     )
-
-    ## Add source column (Stata)
-    tmp_lr$source <- "Stata"
-
-    ## Append to master dataframe
-    df_lrtest <- plyr::rbind.fill(df_lrtest, tmp_lr)
+} else {
+    c(
+        "name", "cohort", "analysis", "exposure", "outcome", "model_type",
+        "model", "term", "irr", "lci", "uci", "se_coef", "p_value",
+        "ri_variance", "ri_se", "ri_lci", "ri_uci", "ri_lb", "ri_ub",
+        "n_obs", "aic", "bic", "r2_marginal", "r2_conditional",
+        "rate_reference", "rate_comparison", "rate_reference_se",
+        "rate_comparison_se", "rate_pair_cov", "rate_reference_level",
+        "rate_comparison_level", "source", "error"
+    )
 }
 
-# Add details from active analyses ---------------------------------------------
-print('Add details from active analyses')
+df <- df[, output_columns]
 
-df_lrtest <- merge(
-  df_lrtest,
-  active_analyses[, c("name", "cohort", "exposure", "outcome", "analysis")],
-  by = "name",
-  all.x = TRUE
-)
+# Save unrounded output --------------------------------------------------------
+print("Save model output")
 
-if (any(is.na(df_lrtest$cohort))) {
-  warning(
-    "Some model outputs did not match active_analyses$name:\n",
-    paste(unique(df_lrtest$name[is.na(df_lrtest$cohort)]), collapse = "\n")
-  )
-}
+write_csv(df, paste0(makeout_dir, output_prefix, output_stem, ".csv"))
 
-# Save LR test model output ------------------------------------------------------------
-print('Save LR test model output')
+# Round observation counts only ------------------------------------------------
+print("Perform redaction")
 
-df_lrtest <- df_lrtest[, c(
-    "name",
-    "cohort",
-    "analysis",
-    "exposure",
-    "outcome",
-    "model",
-    "term",
-    "chi2_lr",
-    "p_lr",
-    "n_obs"
-)]
+df$n_obs_midpoint6 <- roundmid_num(df$n_obs, to = 6)
+df[, c("n_obs")] <- NULL
 
-readr::write_csv(
-    df_lrtest,
-    paste0(makeout_dir, "model_output_lrtest-", cohort, "-subgroup_", subgroup, "-exposure_", exposure_group, ".csv")
-)
+# Save rounded output ----------------------------------------------------------
+print("Save rounded model output")
 
-
-# Perform redaction ------------------------------------------------------------
-print('Perform redaction')
-
-df_reg$n_obs_midpoint6 <- roundmid_num(df_reg$n_obs, to = 6)
-
-df_reg[, c("n_obs")] <- NULL
-
-df_lrtest$n_obs_midpoint6 <- roundmid_num(df_lrtest$n_obs, to = 6)
-
-df_lrtest[, c("n_obs")] <- NULL
-
-# Save model output ------------------------------------------------------------
-print('Save model output')
-
-readr::write_csv(
-    df_reg,
-    paste0(
-        makeout_dir,
-        "model_output-",
-        cohort,
-        "-subgroup_", subgroup,
-        "-exposure_", exposure_group,
-        "-midpoint6.csv"
-    )
-)
-
-# Save LR test model output ------------------------------------------------------------
-print('Save LR test model output')
-
-readr::write_csv(
-    df_lrtest,
-    paste0(
-        makeout_dir,
-        "model_output_lrtest-",
-        cohort,
-        "-subgroup_", subgroup,
-        "-exposure_", exposure_group,
-        "-midpoint6.csv"
-    )
-)
+write_csv(df, paste0(makeout_dir, output_prefix, output_stem, "-midpoint6.csv"))

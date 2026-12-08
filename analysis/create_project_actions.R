@@ -19,8 +19,8 @@ cohorts_postcovid <- unique(
   active_analyses$cohort[grepl("^post", active_analyses$cohort)]
 )
 
-# Define exposure groups (practice vs case-mix)
-exposure_groups <- unique(active_analyses$exposure_group)
+# Define analysis types for model outputs
+analysis_types <- unique(active_analyses$analysis_type)
 
 cohort_dates <- active_analyses |>
   dplyr::select(cohort, outcome_start) |>
@@ -48,6 +48,11 @@ subgroups <- c(
 )
 
 subgroups_short <- unique(active_analyses$analysis)
+
+model_output_subgroups <- c(
+  intersect("main", subgroups_short),
+  setdiff(subgroups_short, "main")
+)
 
 # Define arguments for measure generation actions
 cs_args <- c(
@@ -409,97 +414,98 @@ apply_model_function <- function(
 
 # Create function for making model outputs --------------------------------------
 
-make_model_output <- function(cohort, subgroup, exposure_group, sensitivity_type = "main") {
-  makeout_dir <- if (sensitivity_type == "main") {
+make_model_output <- function(
+  cohort,
+  subgroup,
+  analysis_type,
+  model_type = "regression",
+  sensitivity_type = "main"
+) {
+  cohort_arg <- if (cohort == "all") "all_cohorts" else cohort
+  analysis_type_arg <- if (analysis_type == "all") "both_analysis_types" else analysis_type
+  sensitivity_type_arg <- if (sensitivity_type == "all") "main_and_sensitivity" else sensitivity_type
+
+  makeout_dir <- if (model_type == "lrtest" || sensitivity_type == "main") {
     "output/make_output/"
   } else {
     paste0("output/make_output/", sensitivity_type, "/")
   }
 
-  action_name <- glue("make_model_output-{cohort}-{subgroup}-{exposure_group}")
-  if (sensitivity_type != "main") {
-    action_name <- glue("{action_name}-{sensitivity_type}")
-  }
+  cohort_label <- if (cohort == "all") "cohort_all" else cohort
+  analysis_label <- if (analysis_type == "mutually_adjusted") "mutually_adj" else analysis_type
 
-  # Divide patient case-mix exposures into two output groups --------------------
-  case_mix1_exposures <- active_analyses %>%
-    filter(
-      exposure_group == "case_mix",
-      str_detect(
-        exposure,
-        "^(age_|sex_|ethnicity_)"
+  if (model_type == "lrtest") {
+    action_name <- glue("make_model_output_lrtest-{subgroup}")
+    output_stem <- glue("{cohort_label}-subgroup_{subgroup}")
+    output_files <- list(
+      model_output_lrtest = glue(
+        "{makeout_dir}model_output_lrtest-{output_stem}.csv"
+      ),
+      model_output_lrtest_midpoint6 = glue(
+        "{makeout_dir}model_output_lrtest-{output_stem}-midpoint6.csv"
       )
-    ) %>%
-    pull(exposure) %>%
-    unique()
-
-  case_mix2_exposures <- active_analyses %>%
-    filter(
-      exposure_group == "case_mix",
-      !exposure %in% case_mix1_exposures
-    ) %>%
-    pull(exposure) %>%
-    unique()
-
-  # Select analyses for the cohort -------------------------------------------
-
-  selected_analyses <- active_analyses %>%
-    filter(
-      .data$cohort == .env$cohort,
-      .data$sensitivity_type == .env$sensitivity_type
     )
-
-  # Select exposure group -----------------------------------------------------
-
-  if (exposure_group == "case_mix1") {
-    selected_analyses <- selected_analyses %>%
-      filter(
-        .data$exposure_group == "case_mix",
-        .data$exposure %in% case_mix1_exposures
-      )
-  } else if (exposure_group == "case_mix2") {
-    selected_analyses <- selected_analyses %>%
-      filter(
-        .data$exposure_group == "case_mix",
-        .data$exposure %in% case_mix2_exposures
-      )
   } else {
-    selected_analyses <- selected_analyses %>%
-      filter(
-        .data$exposure_group == .env$exposure_group
+    action_name <- glue("make_model_output-{cohort_label}-{subgroup}-{analysis_label}")
+    if (sensitivity_type != "main") {
+      action_name <- glue("{action_name}-{sensitivity_type}")
+    }
+    output_stem <- glue("{cohort_label}-subgroup_{subgroup}-{analysis_label}")
+    output_files <- list(
+      model_output_regression = glue(
+        "{makeout_dir}model_output-{output_stem}.csv"
+      ),
+      model_output_regression_midpoint6 = glue(
+        "{makeout_dir}model_output-{output_stem}-midpoint6.csv"
       )
+    )
   }
 
-  # Select subgroup -----------------------------------------------------------
-
+  # "all" keeps the available cohorts, analysis types or datasets together.
+  selected_analyses <- active_analyses
+  if (analysis_type != "all") {
+    selected_analyses <- selected_analyses %>%
+      filter(.data$analysis_type == .env$analysis_type)
+  }
+  if (sensitivity_type != "all") {
+    selected_analyses <- selected_analyses %>%
+      filter(.data$sensitivity_type == .env$sensitivity_type)
+  }
+  if (cohort != "all") {
+    selected_analyses <- selected_analyses %>%
+      filter(.data$cohort == .env$cohort)
+  }
   if (subgroup != "all") {
     selected_analyses <- selected_analyses %>%
-      filter(
-        .data$analysis == .env$subgroup
-      )
+      filter(.data$analysis == .env$subgroup)
   }
-
-  # Check that analyses were selected ----------------------------------------
 
   if (nrow(selected_analyses) == 0) {
     stop(
       paste0(
-        "No active analyses found for cohort = ",
-        cohort,
-        ", subgroup = ",
-        subgroup,
-        ", exposure_group = ",
-        exposure_group,
-        ", sensitivity_type = ",
-        sensitivity_type
+        "No active analyses found for cohort = ", cohort,
+        ", subgroup = ", subgroup,
+        ", analysis_type = ", analysis_type,
+        ", sensitivity_type = ", sensitivity_type
       )
     )
   }
 
-  model_comments <- comment(
-    glue("Generate model_output {cohort} - {exposure_group}_characteristic - {subgroup}")
-  )
-  if (sensitivity_type != "main") {
+  model_needs <- paste0("run_regression_model-", selected_analyses$name)
+  if (analysis_type == "mutually_adjusted" || model_type == "lrtest") {
+    # Pooled jobs are added after exclusions and use the regressions still enabled.
+    model_needs <- intersect(model_needs, names(actions_list))
+    if (length(model_needs) == 0L) {
+      return(list())
+    }
+  }
+
+  model_comments <- if (model_type == "lrtest") {
+    comment(glue("Generate LR-test outputs {subgroup} - all cohorts, analysis types and datasets"))
+  } else {
+    comment(glue("Generate model_output {cohort_label} - {analysis_type} - {subgroup}"))
+  }
+  if (model_type != "lrtest" && sensitivity_type != "main") {
     model_comments <- c(
       model_comments,
       comment(glue("Sensitivity analysis: {sensitivity_type}"))
@@ -510,37 +516,11 @@ make_model_output <- function(cohort, subgroup, exposure_group, sensitivity_type
     model_comments,
     action(
       name = action_name,
-      run = if (sensitivity_type == "main") {
-        glue("r:v2 analysis/make_output/make_model_output.R {cohort} {subgroup} {exposure_group}")
-      } else {
-        glue("r:v2 analysis/make_output/make_model_output.R {cohort} {subgroup} {exposure_group} {sensitivity_type}")
-      },
-      needs = as.list(
-        paste0(
-          "run_regression_model-",
-          selected_analyses$name
-        )
+      run = glue(
+        "r:v2 analysis/make_output/make_model_output.R {cohort_arg} {subgroup} {analysis_type_arg} {model_type} {sensitivity_type_arg}"
       ),
-      moderately_sensitive = list(
-        model_output_regression = glue(
-          "{makeout_dir}model_output-{cohort}-subgroup_{subgroup}-exposure_{exposure_group}.csv"
-        ),
-        model_output_lrtest = paste0(
-          makeout_dir,
-          glue(
-            "model_output_lrtest-{cohort}-subgroup_{subgroup}-exposure_{exposure_group}.csv"
-          )
-        ),
-        model_output_regression_midpoint6 = glue(
-          "{makeout_dir}model_output-{cohort}-subgroup_{subgroup}-exposure_{exposure_group}-midpoint6.csv"
-        ),
-        model_output_lrtest_midpoint6 = paste0(
-          makeout_dir,
-          glue(
-            "model_output_lrtest-{cohort}-subgroup_{subgroup}-exposure_{exposure_group}-midpoint6.csv"
-          )
-        )
-      )
+      needs = as.list(model_needs),
+      moderately_sensitive = output_files
     )
   )
 }
@@ -813,31 +793,17 @@ actions_list <- c(
   unlist(run_models_action, recursive = FALSE)
 )
 
-# Generate model outputs for all cohort-subgroup combinations -----------------
-for (sensitivity_type in sensitivity_types) {
-  for (cohort in cohorts_all) {
-    for (subgroup in c(subgroups_short)) {
-      actions_list <- c(
-        actions_list,
-        make_model_output(cohort, subgroup, "practice", sensitivity_type)
-      )
-    }
-  }
-  for (exposure_group in c("case_mix1", "case_mix2")) {
-    for (cohort in cohorts_all) {
-      for (subgroup in c(subgroups_short)) {
+# Generate single-exposure outputs for each cohort and patient population -----
+if ("single_exposure" %in% analysis_types) {
+  for (sensitivity_type in sensitivity_types) {
+    for (subgroup in model_output_subgroups) {
+      for (cohort in cohorts_all) {
         actions_list <- c(
           actions_list,
-          make_model_output(cohort, subgroup, exposure_group, sensitivity_type)
+          make_model_output(cohort, subgroup, "single_exposure", "regression", sensitivity_type)
         )
       }
     }
-  }
-  for (cohort in cohorts_all) {
-    actions_list <- c(
-      actions_list,
-      make_model_output(cohort, "all", "all", sensitivity_type)
-    )
   }
 }
 
@@ -1003,6 +969,33 @@ temporarily_unwanted_actions <- if (skip_model_actions) {
 actions_list <- actions_list[
   !names(actions_list) %in% temporarily_unwanted_actions
 ]
+
+# Generate mutually adjusted outputs across cohorts for each patient population.
+# Add these after exclusions so each pool uses the regressions still enabled.
+if ("mutually_adjusted" %in% analysis_types) {
+  for (sensitivity_type in sensitivity_types) {
+    for (subgroup in model_output_subgroups) {
+      actions_list <- c(
+        actions_list,
+        make_model_output("all", subgroup, "mutually_adjusted", "regression", sensitivity_type)
+      )
+    }
+  }
+}
+
+# Generate one LR-test output job per population using all enabled regressions.
+for (subgroup in model_output_subgroups) {
+  actions_list <- c(
+    actions_list,
+    make_model_output(
+      cohort = "all",
+      subgroup = subgroup,
+      analysis_type = "all",
+      model_type = "lrtest",
+      sensitivity_type = "all"
+    )
+  )
+}
 
 # Check dependencies before writing project.yaml -------------------------------
 missing_needs <- lapply(actions_list, function(action) {
