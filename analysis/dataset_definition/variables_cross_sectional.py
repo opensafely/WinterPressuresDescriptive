@@ -122,6 +122,7 @@ def generate_dataset_variables(cohort_start):
     
     ## Multimorbidity conditions (n=21)----------------------------------------------------------------------
     cms_parts = get_cms_on_date(cohort_start, death_date, return_components=True)
+    exp_num_cms = sum(cms_parts.values())
 
     cs_dataset_variables = dict(
         # Practice ID
@@ -157,6 +158,7 @@ def generate_dataset_variables(cohort_start):
         exp_bin_copd              = cms_parts["copd"],
         exp_bin_dementia          = cms_parts["dementia"],
         exp_bin_diabetes          = cms_parts["diabetes"],
+        # Total number of Cambridge Multimorbidity Conditions
         exp_bin_prostate          = cms_parts["prostate"],
         exp_bin_epilepsy          = cms_parts["epilepsy"],
         exp_bin_hf                = cms_parts["hf"],
@@ -170,7 +172,7 @@ def generate_dataset_variables(cohort_start):
         exp_bin_psychosis         = cms_parts["psychosis"],
 
         # Cambridge Multimorbidity Score
-        exp_num_cms               = cms_parts["cms"],
+        exp_bin_cms               = exp_num_cms,
     )
     return cs_dataset_variables
 
