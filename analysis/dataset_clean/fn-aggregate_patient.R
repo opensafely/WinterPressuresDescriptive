@@ -30,20 +30,12 @@ aggregate_patient <- function(input) {
             exp_cat_region = first(exp_cat_region),
             exp_cat_rurality = get_majority_category(exp_cat_rurality),
             exp_num_listsize = n(), # patient count per practice
-            across(
-                starts_with("exp_bin_"),
-                ~ sum(.x, na.rm = TRUE),
-                .names = "{.col}"
-            ),
-            across(
-                contains("_cms"),
-                ~ mean_cms_20plus(.x, exp_num_age),   # Mean CMS among patients aged >=20 at cohort start
-                .names = "{.col}_mean"
-            ),
+            exp_num_cms_mean = mean_cms_20plus(exp_num_cms, exp_num_age),
+            exp_num_cms_2 = mean_cms_20plus(exp_bin_cms_2, exp_num_age),
+            exp_num_cms_3 = mean_cms_20plus(exp_bin_cms_3, exp_num_age),
             .groups = "drop"
-        ) %>%
-        # rename exp_bin_* to exp_num_*
-        rename_with(~ sub("^exp_bin_", "exp_num_", .x), starts_with("exp_bin_"))
+        )
+
     message(paste0(
         "Practice-level summary dataset has N = ",
         nrow(practice_summary),
@@ -56,11 +48,20 @@ aggregate_patient <- function(input) {
     # or the exp_num_* / *_cms variables in the analytic dataset,
     # edit the select() line below to keep additional columns.
     practice_summary <- practice_summary %>%
-        select(practice_id, exp_cat_region, exp_cat_rurality, exp_num_cms_mean) %>%
+        select(
+            practice_id,
+            exp_cat_region,
+            exp_cat_rurality,
+            exp_num_cms_mean,
+            exp_num_cms_2,
+            exp_num_cms_3
+        ) %>%
         rename(
             practice_region = exp_cat_region,
             practice_rurality = exp_cat_rurality,
-            cms_mean = exp_num_cms_mean
+            cms_mean = exp_num_cms_mean,
+            cms_2plus = exp_num_cms_2,
+            cms_3plus = exp_num_cms_3
         )
 
     # Add mean CMS for each patient subgroup ------------------------------------
@@ -75,6 +76,8 @@ aggregate_patient <- function(input) {
     for (subgroup in names(subgroup_flags)) {
         flag <- unname(subgroup_flags[[subgroup]])
         output_var <- paste0("cms_mean_", subgroup)
+        output_var_2 <- paste0("cms_2plus_", subgroup)
+        output_var_3 <- paste0("cms_3plus_", subgroup)
 
         subgroup_summary <- input %>%
             filter(
@@ -84,8 +87,16 @@ aggregate_patient <- function(input) {
             ) %>%
             group_by(practice_id) %>%
             summarise(
-                !!output_var := mean_cms_20plus(         # Mean CMS among patients aged >=20 at cohort start
+                !!output_var := mean_cms_20plus(
                     exp_num_cms,
+                    exp_num_age
+                ),
+                !!output_var_2 := mean_cms_20plus(
+                    exp_bin_cms_2,
+                    exp_num_age
+                ),
+                !!output_var_3 := mean_cms_20plus(
+                    exp_bin_cms_3,
                     exp_num_age
                 ),
                 .groups = "drop"
