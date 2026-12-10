@@ -115,7 +115,9 @@ candidate_exposures <- list(
     other_health = c(
         "obesity",
         "carehome",
-        "cms_mean"
+        "cms_mean",
+        "cms_2plus",
+        "cms_3plus"
     ),
     smoking = c(
         "smoking_current",
@@ -399,7 +401,10 @@ variable_labels <- c(
     smoking_never = "Never smoking",
     smoking_missing = "Smoking missing",
     vax_flu_y = "Influenza vaccination",
-    vax_pneum_y = "Pneumococcal vaccination"
+    vax_pneum_y = "Pneumococcal vaccination",
+    cms_mean = "Mean CMS",
+    cms_2plus = "Patients with 2+ conditions (age 20+)",
+    cms_3plus = "Patients with 3+ conditions (age 20+)"
 )
 
 display_label <- function(x) {

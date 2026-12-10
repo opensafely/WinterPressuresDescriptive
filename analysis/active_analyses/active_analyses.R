@@ -172,7 +172,7 @@ exposure_vax <- c(
 )
 
 ## Patient case-mix characteristics: Cambridge Multimorbidity Score
-exposure_cms <- "cms_mean"
+exposure_cms <- "cms_2plus"
 
 exposure_names <- c(
     exposure_region,
@@ -358,7 +358,7 @@ df_mutually_adjusted <- df_mutually_adjusted %>%
             exposure
         )
     )
-    
+
 # Combine analyses and exclude pre-COVID A&E outcomes ---------------------------
 df <- bind_rows(df, df_mutually_adjusted) %>%
     filter(

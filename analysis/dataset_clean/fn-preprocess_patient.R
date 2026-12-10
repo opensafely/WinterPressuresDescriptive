@@ -2,7 +2,7 @@
 
 preprocess_patient <- function(cohort) {
   # Get column names ----
-  print('Get column names')
+  print("Get column names")
 
   file_path <- paste0("output/dataset_definition/input_", cohort, ".csv.gz")
   all_cols <- fread(
@@ -17,7 +17,7 @@ preprocess_patient <- function(cohort) {
   print(all_cols)
 
   # Define column classes ----
-  print('Define column classes')
+  print("Define column classes")
 
   cat_cols <- c("patient_id", grep("_cat", all_cols, value = TRUE))
   bin_cols <- c(grep("_bin", all_cols, value = TRUE))
@@ -40,7 +40,7 @@ preprocess_patient <- function(cohort) {
   message("Column classes defined")
 
   # Load cohort dataset ----
-  print('Load cohort dataset')
+  print("Load cohort dataset")
 
   input <- read_csv(file_path, col_types = col_classes)
   message(paste0(
@@ -49,7 +49,7 @@ preprocess_patient <- function(cohort) {
     " rows"
   ))
   # Format dataset columns ----
-  print('Format dataset columns')
+  print("Format dataset columns")
 
   input <- input %>%
     mutate(
@@ -57,12 +57,46 @@ preprocess_patient <- function(cohort) {
         all_of(date_cols),
         ~ floor_date(as.Date(., format = "%Y-%m-%d"), unit = "days")
       ),
-      across(contains('_birth_year'), ~ as.numeric(.)), #~ year(as.Date(., origin = "1970-01-01"))),
+      across(contains("_birth_year"), ~ as.numeric(.)), # ~ year(as.Date(., origin = "1970-01-01"))),
       across(all_of(num_cols), ~ as.numeric(.)),
       across(all_of(cat_cols), ~ as.character(.))
     )
+
+  # Create counts for Cambridge Multimorbidity conditions
+  cms_cols <- c(
+    # Cambridge Multimorbidity Conditions (21)
+    "exp_bin_alcoholproblem",
+    "exp_bin_anxietydepression",
+    "exp_bin_af",
+    "exp_bin_cancer",
+    "exp_bin_ckd",
+    "exp_bin_cld",
+    "exp_bin_constipation",
+    "exp_bin_copd",
+    "exp_bin_dementia",
+    "exp_bin_diabetes",
+    "exp_bin_prostate",
+    "exp_bin_epilepsy",
+    "exp_bin_hf",
+    "exp_bin_ibs",
+    "exp_bin_learningdisability",
+    "exp_bin_multiplesclerosis",
+    "exp_bin_painfulcondition",
+    "exp_bin_parkinsonism",
+    "exp_bin_peripheralvascular",
+    "exp_bin_psychoactive",
+    "exp_bin_psychosis"
+  )
+
+  input <- input %>%
+    mutate(
+      cms_condition = rowSums(input[cms_cols], na.rm = TRUE),
+      exp_bin_cms_2 = cms_condition >= 2,
+      exp_bin_cms_3 = cms_condition >= 3
+    )
+
   # Apply includsion criteria ----
-  print('Remove records with missing patient id or practice id')
+  print("Remove records with missing patient id or practice id")
 
   input <- input[!is.na(input$patient_id) & !is.na(input$practice_id), ]
 
@@ -81,7 +115,7 @@ preprocess_patient <- function(cohort) {
   message("All records registered with a practice at index")
 
   # Restrict columns ----
-  print('Restrict columns')
+  print("Restrict columns")
 
   input <- input %>%
     select(
@@ -97,7 +131,7 @@ preprocess_patient <- function(cohort) {
       starts_with("vax_bin_") # Vaccination binary flags
     )
   # Return data ----
-  print('Return data')
+  print("Return data")
 
   return(input)
 }
