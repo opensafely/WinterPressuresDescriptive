@@ -14,9 +14,18 @@ create_table1 <- function(
     }
 
     # CMS values are unchanged.
-    if (rounded && "cms_mean" %in% names(input)) {
-        input$cms_mean_mp6 <- input$cms_mean
-        rounded_vars <- unique(c(rounded_vars, "cms_mean_mp6"))
+    # Include CMS mean and proportions (multimorbidity >=2 or >=3) unchanged in both outputs.
+    if (rounded) {
+        cms_vars <- intersect(
+            c("cms_mean", "cms_2plus", "cms_3plus"),
+            names(input)
+        )
+
+        for (var in cms_vars) {
+            rounded_var <- paste0(var, "_mp6")
+            input[[rounded_var]] <- input[[var]]
+            rounded_vars <- unique(c(rounded_vars, rounded_var))
+        }
     }
 
     rate_vars <- if (rounded) {

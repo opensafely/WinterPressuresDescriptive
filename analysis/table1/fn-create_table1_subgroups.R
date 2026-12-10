@@ -29,10 +29,11 @@ create_table1_subgroups <- function(
         grepl(subgroup_pattern, rate_vars)
     ]
 
-    # CMS mean in the practice has no data disclosure risk, so no need to round them.
-    # Include the existing scores in both outputs without rounding them.
+    # CMS mean and proportions of patients with >=2 or >=3 conditions in the practice has no data disclosure risk, so no need to round them.
+    # Include mean CMS and proportions of patients with >=2 or >=3 conditions.
+    # Keep these values unchanged in both rounded and unrounded outputs.
     cms_vars <- grep(
-        "^cms_mean_sub_(asth|copd|htn|diab|sevmh)$",
+        "^cms_(mean|2plus|3plus)_sub_(asth|copd|htn|diab|sevmh)$",
         names(input),
         value = TRUE
     )
