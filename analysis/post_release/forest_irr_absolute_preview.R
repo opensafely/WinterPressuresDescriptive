@@ -1,0 +1,1088 @@
+# Load libraries ---------------------------------------------------------------
+print("Load libraries")
+
+library(magrittr)
+library(tidyverse)
+library(purrr)
+library(data.table)
+library(tidyverse)
+library(svglite)
+library(VennDiagram)
+library(grid)
+library(gridExtra)
+library(ggtext)
+library(patchwork)
+
+# Specify paths ----------------------------------------------------------------
+print("Specify paths")
+
+# NOTE:
+# This file is used to specify paths and is in the .gitignore to keep your information secret.
+# A file called specify_paths_example.R is provided for you to fill in.
+# Please remove "_example" from the file name and add your specific file paths before running this script.
+
+source("analysis/specify_paths.R")
+
+# Make post-release directory --------------------------------------------------
+print("Make post-release directory")
+
+dir.create("output/post_release/", recursive = TRUE, showWarnings = FALSE)
+output_folder <- "output/post_release"
+
+# Create output folder for plots
+plot_dir <- file.path(output_folder, "/forest_plots")
+dir.create(plot_dir, showWarnings = FALSE)
+
+# TRUE uses illustrative absolute excess rates (around +/-10) for layout only.
+# FALSE uses the calculated model estimates and intervals.
+preview_absolute <- TRUE
+
+# Add plot labels ---------------------------------------------------------
+print("Add plot labels")
+
+labels <- readr::read_csv("lib/labels.csv", show_col_types = FALSE)
+
+# Define group order for plotting
+group_order <- c(
+    # "Practice region*",
+    "Practice rurality",
+    "List size",
+    "Monthly consultation",
+    "Age",
+    "Sex",
+    "Ethnicity",
+    "Deprivation",
+    "Smoking Status",
+    "Obesity",
+    "Care home residence"
+)
+
+practice_groups <- c(
+    # "Practice region*",
+    "Practice rurality",
+    "List size",
+    "Monthly consultation"
+)
+
+case_mix_groups <- setdiff(
+    group_order,
+    practice_groups
+)
+
+# Calculate paired model-estimated weekly rate differences.
+#
+# Inputs are rates per patient-week and their JOINT uncertainty, as exported
+# by regression_model_r2.do. *_raw columns retain those units; the columns
+# without _raw are multiplied by rate_multiplier (10,000 by default).
+# Reference rows are display anchors only: their supplied rates and calculated
+# differences remain unchanged/missing, while rate_difference_plot is zero.
+add_absolute_rates <- function(df, rate_multiplier = 10000, conf_level = 0.95) {
+    if (!is.data.frame(df)) {
+        stop("df must be a data frame.")
+    }
+    if (!is.numeric(rate_multiplier) || length(rate_multiplier) != 1L ||
+        !is.finite(rate_multiplier) || rate_multiplier <= 0) {
+        stop("rate_multiplier must be one finite positive number.")
+    }
+    if (!is.numeric(conf_level) || length(conf_level) != 1L ||
+        !is.finite(conf_level) || conf_level <= 0 || conf_level >= 1) {
+        stop("conf_level must be one finite number between 0 and 1.")
+    }
+
+    rate_vars <- c(
+        "rate_reference", "rate_comparison",
+        "rate_reference_se", "rate_comparison_se", "rate_pair_cov"
+    )
+    missing_vars <- setdiff(rate_vars, names(df))
+    if (length(missing_vars) > 0L) {
+        stop("Missing predicted-rate columns: ", paste(missing_vars, collapse = ", "))
+    }
+    nonnumeric_vars <- rate_vars[
+        !vapply(df[rate_vars], is.numeric, logical(1))
+    ]
+    if (length(nonnumeric_vars) > 0L) {
+        stop("Predicted-rate columns must be numeric: ",
+             paste(nonnumeric_vars, collapse = ", "))
+    }
+
+    if (".is_reference" %in% names(df)) {
+        if (!is.logical(df$.is_reference) || anyNA(df$.is_reference)) {
+            stop(".is_reference must be logical and contain no missing values.")
+        }
+        is_reference <- df$.is_reference
+    } else if ("term" %in% names(df)) {
+        is_reference <- !is.na(df$term) &
+            grepl("\\(ref\\)\\s*$", as.character(df$term))
+    } else {
+        is_reference <- rep(FALSE, nrow(df))
+    }
+
+    n <- nrow(df)
+    reference <- df$rate_reference
+    comparison <- df$rate_comparison
+    reference_se <- df$rate_reference_se
+    comparison_se <- df$rate_comparison_se
+    pair_cov <- df$rate_pair_cov
+
+    has_missing <- Reduce(`|`, lapply(df[rate_vars], is.na))
+    all_finite <- Reduce(`&`, lapply(df[rate_vars], is.finite))
+    # Inf/-Inf are invalid even when another element in the pair is missing.
+    has_infinite <- Reduce(`|`, lapply(df[rate_vars], is.infinite))
+
+    var_reference <- reference_se^2
+    var_comparison <- comparison_se^2
+    se_product <- reference_se * comparison_se
+    paired_variance <- var_reference + var_comparison - 2 * pair_cov
+
+    # Allow only numerical / CSV-rounding error in a near-singular VCE.
+    relative_tolerance <- 1e-7
+    covariance_tolerance <- relative_tolerance * pmax(
+        abs(pair_cov), abs(se_product), .Machine$double.xmin
+    )
+    variance_tolerance <- relative_tolerance * pmax(
+        var_reference + var_comparison + 2 * abs(pair_cov),
+        .Machine$double.xmin
+    )
+
+    pair_valid <- all_finite &
+        reference > 0 & comparison > 0 &
+        reference_se >= 0 & comparison_se >= 0 &
+        is.finite(var_reference) & is.finite(var_comparison) &
+        is.finite(se_product) & is.finite(paired_variance) &
+        abs(pair_cov) <= se_product + covariance_tolerance &
+        paired_variance >= -variance_tolerance
+    pair_valid[is.na(pair_valid)] <- FALSE
+    estimated <- !is_reference & pair_valid
+
+    status <- rep("missing", n)
+    status[!is_reference &
+               ((!has_missing & !pair_valid) | has_infinite)] <- "invalid"
+    status[estimated] <- "estimated"
+    status[is_reference] <- "reference"
+
+    raw_difference <- raw_se <- raw_lci <- raw_uci <- rep(NA_real_, n)
+    critical_value <- stats::qnorm((1 + conf_level) / 2)
+    raw_difference[estimated] <- comparison[estimated] - reference[estimated]
+    raw_se[estimated] <- sqrt(pmax(paired_variance[estimated], 0))
+    raw_lci[estimated] <- raw_difference[estimated] -
+        critical_value * raw_se[estimated]
+    raw_uci[estimated] <- raw_difference[estimated] +
+        critical_value * raw_se[estimated]
+
+    # Preserve supplied input columns, including levels, covariance and rates.
+    df$rate_difference_raw <- raw_difference
+    df$rate_difference_se_raw <- raw_se
+    df$rate_difference_lci_raw <- raw_lci
+    df$rate_difference_uci_raw <- raw_uci
+    df$rate_difference <- rate_multiplier * raw_difference
+    df$rate_difference_se <- rate_multiplier * raw_se
+    df$rate_difference_lci <- rate_multiplier * raw_lci
+    df$rate_difference_uci <- rate_multiplier * raw_uci
+    df$rate_difference_plot <- df$rate_difference
+    df$rate_difference_plot[is_reference] <- 0
+    df$abs_status <- status
+
+    n_invalid <- sum(status == "invalid")
+    if (n_invalid > 0L) {
+        warning(
+            n_invalid,
+            " invalid predicted-rate pair(s); absolute differences left missing.",
+            call. = FALSE
+        )
+    }
+    df
+}
+
+# regression <- "negbin"
+# sub_group <- "main"
+# outcome_names <- c("apc", "apc_unpl", "apc_acsc_any", "apc_unpl_acsc_any")
+# cohorts <- c("precovid", "postcovid3")
+# practice_char <- "practice"
+# regression can be negbin or poisson
+# Select all/unplanned admissions or A&E outcomes, with or without ACSC restrictions.
+plot_irr <- function(regression, sub_group, outcome_names, cohorts, practice_char = "all") {
+    # Load data --------------------------------------------------------------------
+    print("Load model output")
+
+    df <- readr::read_csv(
+        "output/post_release/plot_model_output.csv",
+        show_col_types = FALSE
+    )
+
+    rate_columns <- c(
+        "rate_reference", "rate_comparison",
+        "rate_reference_se", "rate_comparison_se", "rate_pair_cov"
+    )
+    # Older releases can retain the absolute-rate panels as placeholders.
+    for (variable in setdiff(rate_columns, names(df))) {
+        df[[variable]] <- NA_real_
+    }
+    df <- df %>%
+        mutate(
+            outcome = str_remove(outcome, paste0("_", analysis, "$")),
+            across(all_of(rate_columns), as.numeric)
+        )
+
+    # Filter data ------------------------------------------------------------------
+    print("Filter data")
+
+    df <- df %>%
+        filter(
+            cohort %in% cohorts,
+            analysis == sub_group,
+            outcome %in% outcome_names,
+            model_type == regression,
+            grepl("^exp_(num|cat)_", term),
+            model %in% c("mdl_age_sex")
+        ) %>%
+        mutate(
+            exposure = str_remove(term, "^exp_(num|cat)_")
+        ) %>%
+        select(
+            cohort,
+            analysis,
+            exposure,
+            outcome,
+            model,
+            term,
+            irr,
+            lci,
+            uci,
+            n_obs_midpoint6,
+            all_of(rate_columns)
+        ) %>%
+        mutate(
+            # model aesthetics
+            model = factor(
+                model,
+                levels = c("mdl_crude", "mdl_age_sex"),
+                labels = c("Single-characteristic (crude)", "Single-characteristic (age-sex adjusted)")
+            ),
+            cohort = factor(
+                cohort,
+                levels = c(
+                    "precovid",
+                    "postcovid1",
+                    "postcovid2",
+                    "postcovid3"
+                )
+            ),
+            exposure = factor(exposure) # will control y-axis order later
+        )
+
+    df <- add_absolute_rates(df, rate_multiplier = 10000) %>%
+        rename(
+            difference = rate_difference_plot,
+            difference_lci = rate_difference_lci,
+            difference_uci = rate_difference_uci,
+            absolute_status = abs_status
+        )
+
+    # --- Join EXPOSURE labels ---
+    exposure_labels <- labels %>%
+        filter(!str_detect(term, "apc|ec")) %>%
+        select(term, exposure_label = label, group, ref)
+
+    df <- df %>%
+        left_join(
+            exposure_labels,
+            by = c("exposure" = "term")
+        ) %>%
+        filter(!is.na(exposure_label))
+
+    # --- Join OUTCOME label ---
+    outcome_labels <- labels %>%
+        select(term, outcome_label = label, outcome_group = group, outcome_ref = ref)
+
+    df <- df %>%
+        left_join(
+            outcome_labels,
+            by = c("outcome" = "term")
+        )
+    outcome_levels <- df %>%
+        distinct(
+            outcome_group,
+            outcome_label,
+            outcome_ref
+        ) %>%
+        mutate(
+            outcome_group = factor(
+                outcome_group,
+                levels = c(
+                    "admitted patient care",
+                    "acsc admitted patient care",
+                    "emergency care"
+                )
+            )
+        ) %>%
+        arrange(
+            outcome_group,
+            outcome_ref
+        ) %>%
+        pull(outcome_label)
+
+    df <- df %>%
+        mutate(
+            outcome_label = factor(
+                outcome_label,
+                levels = outcome_levels
+            )
+        )
+    outcome_group <- unique(df$outcome_group)[1]
+
+    # --- Join COHORT labels ---
+    cohort_labels <- labels %>%
+        filter(term %in% cohorts) %>%
+        select(term, label)
+
+    df <- df %>%
+        left_join(
+            cohort_labels,
+            by = c("cohort" = "term")
+        ) %>%
+        rename(cohort_label = label)
+
+    cohort_suffix <- if (identical(
+        cohorts,
+        c("precovid", "postcovid1", "postcovid2", "postcovid3")
+    )) {
+        "all"
+    } else if (identical(
+        cohorts,
+        c("precovid", "postcovid3")
+    )) {
+        "prepost3"
+    } else {
+        paste(gsub("postcovid", "post", cohorts), collapse = "_")
+    }
+
+    # --- Join analysis labels ---
+    analysis_label <- labels %>%
+        filter(
+            term %in% c(sub_group)
+        ) %>%
+        pull(label)
+
+    # --- Factor setup ---
+    df <- df %>%
+        mutate(
+            cohort_label = factor(
+                cohort_label,
+                levels = cohort_labels$label
+            )
+        ) %>%
+        mutate(
+            group = factor(
+                group,
+                levels = group_order
+            ),
+            ref_order = if_else(is.na(ref), Inf, ref)
+        ) %>%
+        filter(!is.na(group)) %>%
+        arrange(group, ref_order, outcome_ref)
+
+    if (!nrow(df)) {
+        stop("No labelled exposure estimates remain. Check the selected model, outcomes and labels.")
+    }
+
+    practice_char <- match.arg(
+        practice_char,
+        c("all", "practice", "case_mix")
+    )
+
+    # filter the df according to the practice_char argument
+    is_ec <- all(str_detect(outcome_names, "^ec"))
+    combined_all <- practice_char == "all"
+
+    if (practice_char == "practice") {
+        df <- df %>%
+            filter(group %in% practice_groups)
+    } else if (practice_char == "case_mix") {
+        df <- df %>%
+            filter(group %in% case_mix_groups)
+    }
+
+    # Use the characteristic names directly; MAD values are not shown in labels.
+    table_side <- df %>%
+        distinct(exposure_label) %>%
+        mutate(
+            exposure_label = as.character(exposure_label),
+            exposure_label_full = exposure_label
+        )
+
+    # Regions where TPP practices cover <50% of the regional population
+    # low_coverage_regions <- c(
+    #     "South East",
+    #     "London",
+    #     "West Midlands",
+    #     "North West",
+    #     "North East"
+    # )
+
+    # table_side <- table_side %>%
+    #     mutate(
+    #         exposure_label_full = if_else(
+    #             exposure_label %in% low_coverage_regions,
+    #             paste0(exposure_label_full, "<sup><span style='font-size:10pt;'><b>*</b></span></sup>"),
+    #             exposure_label_full
+    #         )
+    #     )
+
+    # Groups that require a separate subtitle.
+    # Single characteristics such as list size and obesity do not need
+    # a subtitle because this would repeat the characteristic name.
+    groups_with_subtitle <- c(
+        # "Practice region*",
+        "Practice rurality",
+        "Age",
+        "Sex",
+        "Ethnicity",
+        "Deprivation",
+        "Smoking Status"
+    )
+    # Bold characteristic labels without adding scaling information.
+    format_single_label <- function(x) {
+        paste0("<b>", x, "</b>")
+    }
+
+    if (combined_all) {
+        # Main sections
+        practice_section <- "Practice characteristics"
+
+        case_mix_section <- paste0(
+            "Patient case-mix ",
+            "(% of patients in the practice)"
+        )
+
+        section_order <- c(
+            practice_section,
+            case_mix_section
+        )
+
+        # Create an identifier for each plotted characteristic
+        df <- df %>%
+            mutate(
+                section = if_else(
+                    group %in% practice_groups,
+                    practice_section,
+                    case_mix_section
+                ),
+                group_character = as.character(group),
+                exposure_character = as.character(exposure_label),
+                plot_row = paste(
+                    "item",
+                    group_character,
+                    exposure_character,
+                    sep = "|||"
+                )
+            )
+
+        # One row per characteristic, in the required order
+        item_rows <- df %>%
+            distinct(
+                section,
+                group_character,
+                exposure_character,
+                plot_row,
+                ref_order
+            ) %>%
+            left_join(
+                table_side %>%
+                    select(
+                        exposure_character = exposure_label,
+                        exposure_label_full
+                    ),
+                by = "exposure_character"
+            ) %>%
+            arrange(
+                factor(section, levels = section_order),
+                match(group_character, group_order),
+                ref_order
+            )
+
+        # Construct subgroup headings and characteristics within each section.
+        # Each section gets its own horizontal row of outcome facets below.
+        row_structure <- purrr::map_dfr(
+            section_order,
+            function(section_name) {
+                groups_in_section <- group_order[
+                    group_order %in%
+                        item_rows$group_character[
+                            item_rows$section == section_name
+                        ]
+                ]
+
+                group_rows <- purrr::map_dfr(
+                    groups_in_section,
+                    function(group_name) {
+                        rows_in_group <- item_rows %>%
+                            filter(
+                                section == section_name,
+                                group_character == group_name
+                            ) %>%
+                            arrange(ref_order)
+
+                        has_subtitle <- group_name %in%
+                            groups_with_subtitle
+
+                        characteristic_rows <- rows_in_group %>%
+                            transmute(
+                                plot_row,
+                                y_label = if (has_subtitle) {
+                                    paste0(
+                                        "&nbsp;&nbsp;&nbsp;",
+                                        exposure_label_full
+                                    )
+                                } else {
+                                    format_single_label(exposure_label_full)
+                                },
+                                row_type = "characteristic"
+                            )
+
+                        if (has_subtitle) {
+                            bind_rows(
+                                tibble(
+                                    plot_row = paste(
+                                        "group",
+                                        group_name,
+                                        sep = "|||"
+                                    ),
+                                    y_label = paste0(
+                                        "<b>",
+                                        group_name,
+                                        "</b>"
+                                    ),
+                                    row_type = "subgroup"
+                                ),
+                                characteristic_rows
+                            )
+                        } else {
+                            characteristic_rows
+                        }
+                    }
+                )
+
+                group_rows %>%
+                    mutate(section = section_name)
+            }
+        )
+
+        # ggplot displays the first factor level at the bottom
+        row_levels <- rev(row_structure$plot_row)
+
+        y_labels <- row_structure$y_label
+        names(y_labels) <- row_structure$plot_row
+
+        df <- df %>%
+            mutate(
+                plot_row = factor(
+                    plot_row,
+                    levels = row_levels
+                )
+            )
+    } else {
+        # Add subgroup headings to the separate practice and case-mix plots
+        df <- df %>%
+            mutate(
+                group_character = as.character(group),
+                exposure_character = as.character(exposure_label),
+                plot_row = paste(
+                    "item",
+                    group_character,
+                    exposure_character,
+                    sep = "|||"
+                )
+            )
+
+        # Obtain one row for each characteristic
+        item_rows <- df %>%
+            distinct(
+                group_character,
+                exposure_character,
+                plot_row,
+                ref_order
+            ) %>%
+            left_join(
+                table_side %>%
+                    select(
+                        exposure_character = exposure_label,
+                        exposure_label_full
+                    ),
+                by = "exposure_character"
+            ) %>%
+            arrange(
+                match(group_character, group_order),
+                ref_order
+            )
+
+        # Retain only groups present in the current figure
+        groups_in_plot <- group_order[
+            group_order %in% item_rows$group_character
+        ]
+
+        # Construct:
+        # subgroup heading -> indented characteristics
+        row_structure <- purrr::map_dfr(
+            groups_in_plot,
+            function(group_name) {
+                has_subtitle <- group_name %in% groups_with_subtitle
+
+                characteristic_rows <- item_rows %>%
+                    filter(
+                        group_character == group_name
+                    ) %>%
+                    arrange(ref_order) %>%
+                    transmute(
+                        plot_row,
+                        y_label = if (has_subtitle) {
+                            paste0(
+                                "&nbsp;&nbsp;&nbsp;",
+                                exposure_label_full
+                            )
+                        } else {
+                            format_single_label(exposure_label_full)
+                        },
+                        row_type = "characteristic"
+                    )
+
+                group_display <- if_else(
+                    group_name == "Smoking Status",
+                    "Smoking status",
+                    group_name
+                )
+
+                if (has_subtitle) {
+                    bind_rows(
+                        tibble(
+                            plot_row = paste(
+                                "group",
+                                group_name,
+                                sep = "|||"
+                            ),
+                            y_label = paste0(
+                                "<span style='font-size:10pt;'>",
+                                "<b>",
+                                group_display,
+                                "</b>",
+                                "</span>"
+                            ),
+                            row_type = "subgroup"
+                        ),
+                        characteristic_rows
+                    )
+                } else {
+                    characteristic_rows
+                }
+            }
+        )
+
+        # The first factor level appears at the bottom of a ggplot
+        row_levels <- rev(row_structure$plot_row)
+
+        y_labels <- row_structure$y_label
+        names(y_labels) <- row_structure$plot_row
+
+        df <- df %>%
+            mutate(
+                plot_row = factor(
+                    plot_row,
+                    levels = row_levels
+                )
+            )
+    }
+
+    # Give both panels exactly the same vertical positions for each cohort.
+    cohort_offsets <- if (length(cohorts) == 1L) {
+        0
+    } else {
+        seq(0.22, -0.22, length.out = length(cohorts))
+    }
+    df <- df %>%
+        mutate(
+            .row_position = as.numeric(plot_row),
+            .plot_y = .row_position + cohort_offsets[match(as.character(cohort), cohorts)]
+        )
+
+    # Keep calculated rates separate from the values used for this preview.
+    df <- df %>%
+        mutate(
+            .plot_difference = difference,
+            .plot_difference_lci = difference_lci,
+            .plot_difference_uci = difference_uci,
+            .plot_absolute_status = absolute_status
+        )
+    if (isTRUE(preview_absolute)) {
+        is_reference <- df$absolute_status == "reference"
+        illustrate <- is.finite(df$irr) & df$irr > 0 & !is_reference
+        magnitude <- 8 + (seq_len(sum(illustrate)) - 1L) %% 5L
+        direction <- ifelse(df$irr[illustrate] < 1, -1, 1)
+        df$.plot_difference[illustrate] <- direction * magnitude
+        df$.plot_difference_lci[illustrate] <- df$.plot_difference[illustrate] - 2.5
+        df$.plot_difference_uci[illustrate] <- df$.plot_difference[illustrate] + 2.5
+        df$.plot_absolute_status[illustrate] <- "estimated"
+    }
+
+    # Make paired relative and absolute plots ------------------------------------
+    # .row_position is as.numeric(plot_row); .plot_y adds the cohort dodge.
+    x_limits <- if (is_ec) c(0.8, 1.3) else c(0.9, 1.2)
+    x_breaks <- round(seq(x_limits[1], x_limits[2], by = 0.1), 1)
+
+    cohort_colours <- c(
+        precovid = "#F8766D",
+        postcovid1 = "#7CAE00",
+        postcovid2 = "#00BFC4",
+        postcovid3 = "#C77CFF"
+    )
+    cohort_breaks <- cohort_labels$label[match(cohorts, cohort_labels$term)]
+    cohort_colours <- setNames(unname(cohort_colours[cohorts]), cohort_breaks)
+
+    visible_outcomes <- outcome_names[outcome_names %in% df$outcome]
+    outcome_titles <- df %>%
+        distinct(outcome, outcome_label) %>%
+        mutate(outcome_label = as.character(outcome_label))
+
+    # Use the same absolute-rate scale for each outcome in both sections.
+    absolute_limits <- setNames(
+        lapply(visible_outcomes, function(outcome_value) {
+            values <- df %>%
+                filter(
+                    outcome == outcome_value,
+                    .plot_absolute_status == "estimated"
+                ) %>%
+                select(.plot_difference, .plot_difference_lci, .plot_difference_uci) %>%
+                unlist(use.names = FALSE)
+            values <- values[is.finite(values)]
+            if (!length(values)) return(c(-1, 1))
+            limits <- range(c(0, values))
+            padding <- if (diff(limits) > 0) diff(limits) * 0.08 else 0.1
+            limits + c(-padding, padding)
+        }),
+        visible_outcomes
+    )
+
+    section_names <- if (combined_all) {
+        c(practice_section, case_mix_section)
+    } else {
+        if (practice_char == "practice") {
+            "Practice characteristics"
+        } else {
+            "Patient case-mix (% of patients in the practice)"
+        }
+    }
+
+    # Each section keeps its own rows, while sharing column positions and scales.
+    section_rows_list <- lapply(section_names, function(section_name) {
+        rows <- if (combined_all) {
+            row_structure %>% filter(section == section_name)
+        } else {
+            row_structure
+        }
+        rows %>%
+            mutate(
+                plot_row = as.character(plot_row),
+                .local_y = rev(seq_len(n())),
+                .label = unname(y_labels[plot_row])
+            )
+    })
+    names(section_rows_list) <- section_names
+    section_names <- section_names[vapply(section_rows_list, nrow, integer(1)) > 0L]
+
+    common_theme <- theme_bw(base_size = 12) +
+        theme(
+            panel.border = element_blank(),
+            panel.grid.major.x = element_line(colour = "grey88", linewidth = 0.3),
+            panel.grid.minor = element_blank(),
+            panel.grid.major.y = element_blank(),
+            axis.ticks = element_blank(),
+            axis.text.y = element_blank(),
+            axis.title.y = element_blank(),
+            axis.text.x = element_text(size = 12),
+            axis.title.x = element_text(size = 12, margin = margin(t = 12)),
+            plot.title = element_text(size = 12, face = "bold", hjust = 0.5),
+            plot.margin = margin(t = 5, r = 7, b = 8, l = 7),
+            legend.position = "bottom",
+            legend.title = element_blank(),
+            legend.text = element_text(size = 12)
+        )
+
+    colour_scale <- function() {
+        scale_colour_manual(
+            name = NULL,
+            values = cohort_colours,
+            breaks = cohort_breaks,
+            drop = FALSE
+        )
+    }
+
+    text_header <- function(text, left = FALSE, size = 14) {
+        patchwork::wrap_elements(
+            full = grid::textGrob(
+                text,
+                x = if (left) 0 else 0.5,
+                hjust = if (left) 0 else 0.5,
+                gp = grid::gpar(fontsize = size, fontface = "bold")
+            )
+        )
+    }
+
+    # One characteristic column followed by an IRR/excess-rate pair per outcome.
+    plots <- list(text_header("", left = TRUE))
+    for (outcome_value in visible_outcomes) {
+        label <- outcome_titles$outcome_label[
+            match(outcome_value, outcome_titles$outcome)
+        ]
+        plots[[length(plots) + 1L]] <- text_header(
+            stringr::str_wrap(label, width = 35)
+        )
+    }
+    header_ids <- c(1L, rep(seq_along(visible_outcomes) + 1L, each = 2L))
+    design <- matrix(header_ids, nrow = 1L)
+    layout_heights <- 0.5
+    bar_height <- 0.58 / length(cohorts)
+
+    for (section_name in section_names) {
+        rows <- section_rows_list[[section_name]]
+        y_limits <- c(0.5, nrow(rows) + 0.5)
+        section_df <- if (combined_all) {
+            df %>% filter(section == section_name)
+        } else {
+            df
+        }
+        section_df <- section_df %>%
+            mutate(
+                .local_y = rows$.local_y[
+                    match(as.character(plot_row), rows$plot_row)
+                ] + .plot_y - .row_position
+            )
+        bottom_section <- identical(section_name, tail(section_names, 1L))
+
+        plots[[length(plots) + 1L]] <- text_header(
+            section_name, left = TRUE, size = 15
+        )
+        design <- rbind(design, rep(length(plots), length(header_ids)))
+        layout_heights <- c(layout_heights, 0.45)
+
+        label_plot <- ggplot(rows, aes(x = 0, y = .local_y)) +
+            ggtext::geom_richtext(
+                aes(label = .label),
+                hjust = 0,
+                size = 12 / ggplot2::.pt,
+                fill = NA,
+                label.color = NA,
+                label.padding = grid::unit(0, "pt")
+            ) +
+            scale_x_continuous(limits = c(0, 1), expand = c(0, 0)) +
+            scale_y_continuous(limits = y_limits, breaks = NULL, expand = c(0, 0)) +
+            labs(title = "", x = if (bottom_section) "\n" else NULL) +
+            common_theme +
+            theme(
+                panel.grid = element_blank(),
+                panel.grid.major.x = element_blank(),
+                axis.text.x = element_blank(),
+                legend.position = "none"
+            )
+        plots[[length(plots) + 1L]] <- label_plot
+        body_ids <- length(plots)
+
+        for (outcome_value in visible_outcomes) {
+            dd <- section_df %>% filter(outcome == outcome_value)
+            rr <- ggplot(dd, aes(y = .local_y, colour = cohort_label)) +
+                geom_vline(
+                    xintercept = 1, colour = "grey60",
+                    linetype = "dashed", linewidth = 0.5
+                ) +
+                geom_errorbar(
+                    data = dd %>% filter(is.finite(lci), is.finite(uci)),
+                    aes(xmin = pmax(lci, x_limits[1]), xmax = pmin(uci, x_limits[2])),
+                    orientation = "y", width = 0.18,
+                    linewidth = 0.5, show.legend = FALSE
+                ) +
+                geom_point(aes(x = irr), size = 1.9) +
+                scale_x_log10(
+                    breaks = x_breaks,
+                    labels = scales::number_format(accuracy = 0.1)
+                ) +
+                scale_y_continuous(limits = y_limits, breaks = NULL, expand = c(0, 0)) +
+                coord_cartesian(xlim = x_limits) +
+                colour_scale() +
+                labs(
+                    title = "IRR (95% CI)",
+                    x = if (bottom_section) "Incidence rate ratio\n" else NULL
+                ) +
+                common_theme +
+                guides(colour = guide_legend(
+                    nrow = 1, override.aes = list(size = 2, alpha = 1)
+                ))
+
+            estimated <- dd %>% filter(.plot_absolute_status == "estimated")
+            unavailable <- dd %>% filter(.plot_absolute_status %in% c("missing", "invalid"))
+            abs_limits <- absolute_limits[[outcome_value]]
+
+            rd <- ggplot() +
+                geom_vline(
+                    xintercept = 0, colour = "grey60",
+                    linetype = "dashed", linewidth = 0.5
+                ) +
+                geom_rect(
+                    data = estimated,
+                    aes(
+                        xmin = pmin(0, .plot_difference), xmax = pmax(0, .plot_difference),
+                        ymin = .local_y - bar_height / 2,
+                        ymax = .local_y + bar_height / 2,
+                        fill = cohort_label
+                    ),
+                    alpha = 0.35, colour = NA, show.legend = FALSE
+                ) +
+                geom_errorbar(
+                    data = estimated,
+                    aes(
+                        y = .local_y, xmin = .plot_difference_lci,
+                        xmax = .plot_difference_uci, colour = cohort_label
+                    ),
+                    orientation = "y", width = 0.18,
+                    linewidth = 0.5, show.legend = FALSE
+                ) +
+                geom_point(
+                    data = dd %>% filter(.plot_absolute_status %in% c("estimated", "reference")),
+                    aes(x = .plot_difference, y = .local_y, colour = cohort_label),
+                    size = 1.8, show.legend = FALSE
+                ) +
+                geom_text(
+                    data = unavailable,
+                    aes(x = 0, y = .local_y), label = "NA",
+                    hjust = -0.15, colour = "grey55", size = 3,
+                    show.legend = FALSE
+                ) +
+                scale_x_continuous(
+                    breaks = scales::breaks_pretty(n = 4),
+                    labels = scales::label_number()
+                ) +
+                scale_y_continuous(limits = y_limits, breaks = NULL, expand = c(0, 0)) +
+                coord_cartesian(xlim = abs_limits) +
+                colour_scale() +
+                scale_fill_manual(values = cohort_colours, guide = "none") +
+                labs(
+                    title = if (isTRUE(preview_absolute)) {
+                        "Absolute excess rate (HOLD)"
+                    } else {
+                        "Absolute excess rate (95% CI)"
+                    },
+                    x = if (bottom_section) {
+                      "Weekly event rate difference\nper 10,000 registered patients"
+                    } else {
+                      NULL
+                    }
+                ) +
+                common_theme + theme(legend.position = "none")
+
+            if (!nrow(estimated)) {
+                # Reserve the panel without implying a zero effect.
+                rd <- ggplot() +
+                    annotate(
+                        "text", x = mean(abs_limits), y = mean(y_limits),
+                        label = "Absolute-rate estimates\nnot available",
+                        size = 4, colour = "grey50", lineheight = 1.2
+                    ) +
+                    scale_x_continuous(
+                        limits = abs_limits, breaks = NULL,
+                        expand = c(0, 0)
+                    ) +
+                    scale_y_continuous(
+                        limits = y_limits, breaks = NULL,
+                        expand = c(0, 0)
+                    ) +
+                    labs(
+                        title = if (isTRUE(preview_absolute)) {
+                        "Absolute excess rate (illustrative)"
+                    } else {
+                        "Absolute excess rate (95% CI)"
+                    },
+                        x = if (bottom_section) {
+                            "Events per 10,000 registered\npatients per week"
+                        } else {
+                            NULL
+                        }
+                    ) +
+                    common_theme +
+                    theme(panel.grid = element_blank(), legend.position = "none")
+            }
+
+            plots <- c(plots, list(rr, rd))
+            body_ids <- c(body_ids, length(plots) - 1L, length(plots))
+        }
+        design <- rbind(design, body_ids)
+        layout_heights <- c(layout_heights, nrow(rows) * 0.31)
+    }
+
+    areas <- lapply(seq_along(plots), function(id) {
+        positions <- which(design == id, arr.ind = TRUE)
+        patchwork::area(
+            t = min(positions[, 1]), l = min(positions[, 2]),
+            b = max(positions[, 1]), r = max(positions[, 2])
+        )
+    })
+
+    caption_text <- if (isTRUE(preview_absolute)) {
+        paste0(
+            "LAYOUT PREVIEW: absolute excess-rate values (approximately +/-10 per 10,000 patients per week) ",
+            "and their intervals are illustrative and are not study results. ",
+            "IRR points and confidence intervals use the supplied model outputs. ",
+            "The calculated rate fields are unchanged."
+        )
+    } else {
+        paste0(
+            "Points and bars show estimates with 95% confidence intervals from random-intercept ",
+            if (regression == "negbin") "negative binomial" else "Poisson",
+            " regression models. For continuous characteristics, contrasts compare the median ",
+            "with the median plus one cohort-specific MAD; categorical contrasts use the reference category. ",
+            "Absolute excess rates are model-predicted rate differences per 10,000 registered patients per week. ",
+            "Negative values indicate lower rates. Unavailable absolute estimates are not replaced with zero."
+        )
+    }
+
+    plot_widths <- c(3.4, rep(c(2.4, 3.0), length(visible_outcomes)))
+    p <- patchwork::wrap_plots(
+        plots,
+        design = do.call(base::c, areas),
+        widths = plot_widths,
+        heights = layout_heights,
+        guides = "collect"
+    ) +
+        patchwork::plot_annotation(
+            theme = theme(
+                plot.title = element_text(size = 17, face = "bold", hjust = 0),
+                plot.caption = element_text(size = 10, hjust = 0, lineheight = 1.15),
+                plot.margin = margin(t = 10, r = 12, b = 10, l = 12)
+            )
+        )
+    p <- p & theme(legend.position = "bottom")
+
+    plot_width <- sum(plot_widths)
+    plot_height <- max(6.5, 1.6 + sum(layout_heights))
+    filename_stem <- file.path(
+        plot_dir,
+        paste0(
+            "forest-", sub_group, "-", regression, "-",
+            paste(visible_outcomes, collapse = "_"), "-",
+            practice_char, "-", cohort_suffix,
+            if (isTRUE(preview_absolute)) "-preview" else ""
+        )
+    )
+    ggsave(
+        filename = paste0(filename_stem, ".png"),
+        plot = p, width = plot_width, height = plot_height, dpi = 300
+    )
+    invisible(list(plot = p, data = df))
+}
+
+# Run main analyses ------------------------------------------------------------
+# Planned admissions are excluded; each outcome has an IRR and absolute-rate panel.
+plot_irr("negbin", "main", c("ec", "ec_acsc_any"), c("postcovid3"), "all")
+plot_irr("negbin", "main", c("apc", "apc_unpl"), c("precovid", "postcovid3"), "all")
+plot_irr("negbin", "main", c("apc_acsc_any", "apc_unpl_acsc_any"), c("precovid", "postcovid3"), "all")
+
+# Run subgroup analyses --------------------------------------------------------
+# Use the same calls for sub_asth, sub_copd, sub_diab, sub_htn or sub_sevmh.
+# plot_irr("negbin", "sub_asth", c("ec", "ec_acsc_any"), c("postcovid3"), "all")
+# plot_irr("negbin", "sub_asth", c("apc", "apc_unpl"), c("precovid", "postcovid3"), "all")
+# plot_irr("negbin", "sub_asth", c("apc_acsc_any", "apc_unpl_acsc_any"), c("precovid", "postcovid3"), "all")
