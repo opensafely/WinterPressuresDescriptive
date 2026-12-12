@@ -36,6 +36,12 @@ file_list <- list.files(
   pattern = "^model_output-.*-midpoint6\\.csv$",
   full.names = TRUE
 )
+# List all sensitivity consultation CSV files
+file_list_sensitivity <- list.files(
+  path = table3_sensitivity,
+  pattern = "^model_output-.*-midpoint6\\.csv$",
+  full.names = TRUE
+)
 
 # List all LR test CSV files
 file_list_lr <- list.files(
@@ -49,6 +55,18 @@ df <- file_list %>%
   lapply(read_csv, show_col_types = FALSE) %>%
   bind_rows() %>%
   distinct()
+df_sensitivity <- file_list_sensitivity %>%
+  lapply(read_csv, show_col_types = FALSE) %>%
+  bind_rows() %>%
+  distinct()
+
+df <- bind_rows(df, df_sensitivity) %>%
+  mutate(
+    sensitivity_type = coalesce(
+      str_extract(name, "(?<=-)sensitivity.*$"),
+      "main"
+    )
+  )
 
 df <- df %>%
   mutate(
@@ -84,13 +102,18 @@ df_mad <- df_mad %>%
       TRUE ~ sprintf("%.1f", mad * 100)
     )
   ) %>%
-  select(exposure, mad, cohort) %>%
-  distinct(exposure, cohort, .keep_all = TRUE)
+  select(exposure, mad, cohort, sensitivity_type) %>%
+  distinct(
+    exposure,
+    cohort,
+    sensitivity_type,
+    .keep_all = TRUE
+  )
 
 df <- df %>%
   left_join(
     df_mad,
-    by = c("exposure", "cohort")
+    by = c("exposure", "cohort", "sensitivity_type")
   )
 
 readr::write_csv(df, paste0(output_folder, "/plot_model_output.csv"))
