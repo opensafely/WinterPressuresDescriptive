@@ -1,39 +1,41 @@
-# Create a Table 3-style table of Poisson versus negative binomial LR tests.
+# Create Table 3-style tables of Poisson versus negative binomial LR tests.
 # Run from the repository root, as with the existing Table 3 script.
 
 # Load libraries ---------------------------------------------------------------
 print("Load libraries")
-library(tidyverse)
+library(dplyr)
+library(readr)
+library(stringr)
+library(tidyr)
+
+# Choose the adjustment models ------------------------------------------------
+models_to_run <- c("mdl_crude", "mdl_age_sex", "mdl_max_adj")
+# For a single file, use e.g. models_to_run <- "mdl_age_sex"
+# Run both datasets by default. Keep just one value to run a single dataset.
+sensitivity_types <- c("main", "sensitivity_consultation")
+
+if (!length(models_to_run) || !all(models_to_run %in% c("mdl_crude", "mdl_age_sex", "mdl_max_adj"))) {
+    stop("Choose mdl_crude, mdl_age_sex or mdl_max_adj.")
+}
 
 # Specify paths ----------------------------------------------------------------
 print("Specify paths")
-source("analysis/specify_paths.R")
-
-# Make post-release directory --------------------------------------------------
 output_folder <- "output/post_release"
-dir.create(output_folder, recursive = TRUE, showWarnings = FALSE)
-
 input_file <- file.path(output_folder, "plot_model_output_lr.csv")
-output_file <- file.path(
-    output_folder,
-    "table3_all_outcomes_lr_age_sex.csv"
-)
 
 # Labels and ordering ----------------------------------------------------------
 print("Add table labels")
-labels <- readr::read_csv("lib/labels.csv", show_col_types = FALSE)
+labels <- read_csv("lib/labels.csv", show_col_types = FALSE)
 
-# Order the exposure codes directly, following the categories in Table 3.
-# LR tests use the whole variable (e.g. practice_region), so no exposure
-# label or group match is required in lib/labels.csv.
+# LR tests use the whole variable, not individual categories.
 exposure_order <- c(
-    "practice_region", "rurality_urban_comb", "list_size", "cons_mean",
+    "practice_region", "practice_rurality", "rurality_urban_comb", "list_size", "cons_mean",
     "age_0_4", "age_65_74", "age_75_79", "age_80",
     "sex_female",
     "ethnicity_white", "ethnicity_asian",
     "ethnicity_black", "ethnicity_mixed", "ethnicity_other",
     "imd_1_most", "imd_5_least",
-    "smoking_never", "smoking_ever", "smoking_current", 
+    "smoking_never", "smoking_ever", "smoking_current",
     "obesity", "carehome"
 )
 
@@ -41,7 +43,10 @@ cohort_order <- c("precovid", "postcovid1", "postcovid2", "postcovid3")
 
 # Load LR-test output ----------------------------------------------------------
 print("Load likelihood-ratio test output")
-df <- readr::read_csv(input_file, show_col_types = FALSE)
+df <- read_csv(input_file,
+    show_col_types = FALSE,
+    na = c("", "NA", ".", paste0(".", letters))
+)
 
 required_columns <- c(
     "cohort", "analysis", "exposure", "outcome", "model", "term",
@@ -52,19 +57,30 @@ if (length(missing_columns)) {
     stop("Missing input column(s): ", paste(missing_columns, collapse = ", "))
 }
 
-# Filter tests; exposure already identifies the tested exposure/model.
-# Do not replace exposure with term, or filter on model_type.
+# Some combined LR files identify sensitivity analyses only in the name.
+if (!"sensitivity_type" %in% names(df)) {
+    if ("name" %in% names(df)) {
+        df$sensitivity_type <- coalesce(
+            str_extract(df$name, "(?<=-)sensitivity.*$"), "main"
+        )
+    } else {
+        df$sensitivity_type <- "main"
+    }
+}
+
+# Keep the dataset and model identifiers until each table is exported.
 df <- df %>%
-    filter(model == "mdl_age_sex", term == "poisson_vs_negbin") %>%
+    filter(
+        model %in% .env$models_to_run,
+        term == "poisson_vs_negbin",
+        .data$sensitivity_type %in% .env$sensitivity_types
+    ) %>%
     select(
-        cohort, analysis, exposure, outcome,
+        sensitivity_type, model, cohort, analysis, exposure, outcome,
         chi2_lr, p_lr, n_obs_midpoint6
     ) %>%
     mutate(outcome = str_remove(outcome, paste0("_", analysis, "$")))
 
-if (!nrow(df)) {
-    stop("No rows match mdl_age_sex and poisson_vs_negbin.")
-}
 if (anyNA(df[, c("cohort", "analysis", "exposure", "outcome")])) {
     stop("Missing cohort, analysis, exposure or outcome in the selected tests.")
 }
@@ -72,13 +88,19 @@ if (any(!df$cohort %in% cohort_order)) {
     stop("Unexpected cohort code(s) in the LR-test output.")
 }
 
-# Prevent pivot_wider() from creating list columns or combining different tests.
+# Keep the same scope as the main Table 3 for Paper 1.
+df <- df %>%
+    filter(
+        !(analysis == "main" & str_starts(exposure, "cms_")),
+        !(cohort == "precovid" & str_detect(outcome, "^ec(_|$)"))
+    )
+
 duplicate_tests <- df %>%
-    count(analysis, outcome, exposure, cohort) %>%
+    count(sensitivity_type, model, analysis, outcome, exposure, cohort) %>%
     filter(n > 1L)
 if (nrow(duplicate_tests)) {
     print(duplicate_tests)
-    stop("More than one LR test per subgroup/outcome/exposure/cohort; check name.")
+    stop("More than one LR test per dataset/model/subgroup/outcome/exposure/cohort; check name.")
 }
 
 # Join outcome labels ----------------------------------------------------------
@@ -105,7 +127,7 @@ analysis_labels <- labels %>%
 
 df <- df %>% left_join(analysis_labels, by = c("analysis" = "term"))
 
-# Use the same cohort display labels, in the same order as Table 3.
+# Use the original cohort display labels and ordering.
 cohort_labels <- labels %>%
     filter(term %in% cohort_order) %>%
     transmute(cohort = term, cohort_label = label) %>%
@@ -120,18 +142,16 @@ if (anyNA(cohort_display)) {
     stop("A cohort display label is missing from lib/labels.csv.")
 }
 
-# A label join should not multiply test rows.
-if (anyDuplicated(df[c("analysis", "outcome", "exposure", "cohort")])) {
+if (anyDuplicated(df[c("sensitivity_type", "model", "analysis", "outcome", "exposure", "cohort")])) {
     stop("Duplicate label entries multiplied test rows; check lib/labels.csv.")
 }
 
 # Factor setup and row ordering ------------------------------------------------
-# Retain any additional exposure codes, after the explicitly ordered ones.
+# Retain any additional exposure codes after the explicitly ordered ones.
 exposure_levels <- c(exposure_order, setdiff(unique(df$exposure), exposure_order))
 
 df <- df %>%
     mutate(
-        # Fall back to the source code if an individual label is unavailable.
         outcome_label = coalesce(outcome_label, outcome),
         analysis_label = coalesce(analysis_label, analysis),
         cohort = factor(cohort, levels = cohort_order),
@@ -155,8 +175,8 @@ outcome_levels <- df %>%
     pull(outcome_label) %>%
     unique()
 
-# Format the reported statistics; do not recalculate LR p values.
-df_table3_lr <- df %>%
+# Format the reported statistics; do not recalculate LR p values or round N again.
+df <- df %>%
     mutate(
         outcome_label = factor(outcome_label, levels = outcome_levels),
         chi2_lr = if_else(
@@ -167,27 +187,10 @@ df_table3_lr <- df %>%
             p_lr < 0.001 ~ "<0.001",
             TRUE ~ sprintf("%.3f", p_lr)
         )
-        # Keep n_obs_midpoint6 exactly as supplied in the released file.
     ) %>%
-    select(
-        analysis, analysis_label, analysis_group, analysis_ref_order,
-        outcome, outcome_label, outcome_group, outcome_ref,
-        exposure,
-        cohort, chi2_lr, p_lr, n_obs_midpoint6
-    ) %>%
-    arrange(
-        analysis_group, analysis_ref_order,
-        outcome_label, exposure
-    ) %>%
-    tidyr::pivot_wider(
-        names_from = cohort,
-        values_from = c(chi2_lr, p_lr, n_obs_midpoint6),
-        names_glue = "{cohort}_{.value}",
-        names_expand = TRUE
-    )
+    arrange(analysis_group, analysis_ref_order, outcome_label, exposure)
 
 # Place the three statistics together under each cohort.
-# Header labels come from lib/labels.csv, as in the original Table 3.
 statistic_codes <- c("chi2_lr", "p_lr", "n_obs_midpoint6")
 statistic_labels <- c("LR chi-square", "LR p value", "N observations")
 
@@ -198,18 +201,51 @@ column_names <- unlist(lapply(cohort_order, function(cohort_code) {
     )
 }), use.names = TRUE)
 
-df_table3_lr <- df_table3_lr %>%
-    select(
-        Subgroup = analysis_label,
-        Outcome = outcome_label,
-        Exposure = exposure,
-        all_of(names(column_names))
-    ) %>%
-    rename_with(
-        ~ unname(column_names[.x]),
-        all_of(names(column_names))
-    )
+# Save main and sensitivity tables separately ----------------------------------
+for (variant in sensitivity_types) {
+    variant_data <- df %>% filter(.data$sensitivity_type == .env$variant)
+    missing_models <- setdiff(models_to_run, variant_data$model)
+    if (length(missing_models)) {
+        stop("No matching results for ", variant, ": ", paste(missing_models, collapse = ", "))
+    }
 
-# Export -----------------------------------------------------------------------
-readr::write_csv(df_table3_lr, output_file, na = "-")
-message("Saved ", output_file)
+    save_folder <- if (variant == "main") {
+        output_folder
+    } else {
+        file.path(output_folder, variant)
+    }
+    dir.create(save_folder, recursive = TRUE, showWarnings = FALSE)
+
+    for (model_name in models_to_run) {
+        df_table3_lr <- variant_data %>%
+            filter(model == .env$model_name) %>%
+            select(
+                analysis, analysis_label, analysis_group, analysis_ref_order,
+                outcome, outcome_label, outcome_group, outcome_ref,
+                exposure, cohort, chi2_lr, p_lr, n_obs_midpoint6
+            ) %>%
+            pivot_wider(
+                names_from = cohort,
+                values_from = c(chi2_lr, p_lr, n_obs_midpoint6),
+                names_glue = "{cohort}_{.value}",
+                names_expand = TRUE
+            ) %>%
+            select(
+                Subgroup = analysis_label,
+                Outcome = outcome_label,
+                Exposure = exposure,
+                all_of(names(column_names))
+            ) %>%
+            rename_with(
+                ~ unname(column_names[.x]),
+                all_of(names(column_names))
+            )
+
+        output_file <- file.path(
+            save_folder,
+            paste0("table3_all_outcomes_lr_", str_remove(model_name, "^mdl_"), ".csv")
+        )
+        write_csv(df_table3_lr, output_file, na = "-")
+        message("Saved ", output_file)
+    }
+}
